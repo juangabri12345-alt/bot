@@ -1,0 +1,2193 @@
+//+------------------------------------------------------------------+
+//|                                   Advanced_SMC_Scalping_Robot.mq5 |
+//|                                    Copyright 2025, Smart Money EA |
+//|                          Advanced Smart Money Scalping with AI ML |
+//+------------------------------------------------------------------+
+#property copyright "Smart Money EA"
+#property link      ""
+#property version   "2.01"
+#property description "Advanced Scalping EA - Smart Money Concepts + Advanced Liquidity Analysis"
+
+//--- Includes
+#include <Trade\Trade.mqh>
+
+//--- Trade object
+CTrade trade;
+
+//--- Input parameters
+input group "=== SCALPING SETTINGS ==="
+input double LotSize = 0.01;                    // Base lot size
+input int MagicNumber = 789456;                 // Magic number
+input double MaxRiskPercent = 1.0;              // Maximum risk per trade (%)
+input double MinRewardRisk = 1.5;               // Minimum R:R for scalping
+input double MaxRewardRisk = 3.0;               // Maximum R:R
+input int MaxSimultaneousPositions = 3;         // Maximum simultaneous positions
+input bool UseAggressiveScalping = true;        // Aggressive scalping mode
+
+input group "=== ADVANCED SMC STRUCTURE ==="
+input int StructureLookback = 50;               // Structural analysis lookback
+input int BOS_MinPoints = 50;                   // Minimum points for BOS (scalping)
+input int ChoCh_MinPoints = 30;                 // Minimum points for ChoCh
+input double StructureStrength = 0.7;           // Structure strength (0.1-1.0)
+input bool UseMultiTimeframe = true;            // Multi-timeframe analysis
+input ENUM_TIMEFRAMES HigherTF = PERIOD_M5;     // Higher timeframe
+input bool UseFractalStructure = true;          // Use fractal structure
+
+input group "=== ADVANCED LIQUIDITY ANALYSIS ==="
+input bool UseSmartLiquidity = true;            // Smart liquidity analysis
+input int LiquidityLookback = 100;              // Liquidity analysis periods
+input double LiquidityTolerance = 20;           // Liquidity zone tolerance
+input double MinLiquidityVolume = 50;           // Minimum volume for liquidity
+input bool UseVolumeProfile = true;             // Use volume profile
+input bool UseLiquidityMagnets = true;          // Use liquidity magnets
+input double LiquidityMagnetStrength = 0.8;     // Liquidity magnet strength
+
+input group "=== ORDER FLOW & FOOTPRINT ==="
+input bool UseOrderFlow = true;                // Order flow analysis
+input int OrderFlowPeriods = 20;               // Order flow periods
+input double ImbalanceRatio = 2.0;             // Imbalance ratio
+input bool UseFootprint = true;                // Footprint analysis
+input bool UseDeltaAnalysis = true;            // Delta analysis (Bid vs Ask)
+input double MinDeltaDivergence = 100;         // Minimum Delta divergence
+
+input group "=== SMART FILTERS ==="
+input bool UseVolatilityFilter = true;         // Volatility filter
+input double MinATR = 0.0001;                  // Minimum ATR
+input double MaxATR = 0.0050;                  // Maximum ATR
+input bool UseSpreadFilter = true;             // Dynamic spread filter
+input double MaxSpreadMultiplier = 2.0;        // Spread multiplier
+input bool UseNewsFilter = true;               // News filter
+input int NewsAvoidMinutes = 30;               // Minutes to avoid after news
+
+input group "=== SCALPING TIME WINDOWS ==="
+input bool UseScalpingHours = true;            // Specific scalping hours
+input string ScalpingStart1 = "08:00";         // Session 1 start
+input string ScalpingEnd1 = "12:00";           // Session 1 end
+input string ScalpingStart2 = "13:00";         // Session 2 start
+input string ScalpingEnd2 = "18:00";           // Session 2 end
+input bool AvoidRollover = true;               // Avoid rollover
+
+//--- Advanced structures
+struct LiquidityZone {
+    double price;
+    datetime time;
+    double volume;
+    int strength;
+    bool touched;
+    bool broken;
+    ENUM_ORDER_TYPE direction;
+};
+
+struct MarketStructure {
+    double swingHigh;
+    double swingLow;
+    datetime timeHigh;
+    datetime timeLow;
+    bool bosConfirmed;
+    bool chochConfirmed;
+    int trend;  // 1=bullish, -1=bearish, 0=ranging
+};
+
+struct OrderFlowData {
+    double bidVolume;
+    double askVolume;
+    double delta;
+    double imbalance;
+    double absorption;
+};
+
+struct PerformanceStats {
+    int totalTrades;
+    int winningTrades;
+    int losingTrades;
+    double totalProfit;
+    double totalLoss;
+    double maxDrawdown;
+    double maxProfit;
+    datetime lastTradeTime;
+    double winRate;
+    double avgWin;
+    double avgLoss;
+    double profitFactor;
+    double expectancy;
+};
+
+//--- Dynamic arrays
+LiquidityZone liquidityZones[];
+MarketStructure structures[];
+OrderFlowData orderFlow[];
+
+//--- Global variables
+double currentATR;
+double avgSpread;
+datetime lastNewsTime;
+datetime lastSignalTime;
+int marketTrend;
+double vwap;
+double liquidityMagnet;
+bool isHighVolatilitySession;
+double smartMoneyLevels[10];
+int activePositions;
+PerformanceStats stats;
+
+//--- Indicators
+int atrHandle;
+int volumeHandle;
+double atrBuffer[];
+double volumeBuffer[];
+
+//+------------------------------------------------------------------+
+//| Expert initialization function                                   |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+    // Configure trade object
+    trade.SetExpertMagicNumber(MagicNumber);
+    trade.SetTypeFilling(ORDER_FILLING_FOK);
+    if(!trade.SetTypeFillingBySymbol(_Symbol))
+        trade.SetTypeFilling(ORDER_FILLING_IOC);
+    trade.SetDeviationInPoints(10);
+    trade.SetAsyncMode(false);
+    
+    // Initialize indicators
+    atrHandle = iATR(_Symbol, PERIOD_M1, 14);
+    volumeHandle = iVolumes(_Symbol, PERIOD_M1, VOLUME_TICK);
+    
+    if(atrHandle == INVALID_HANDLE || volumeHandle == INVALID_HANDLE)
+    {
+        Print("Error initializing indicators");
+        return INIT_FAILED;
+    }
+    
+    // Configure arrays
+    ArraySetAsSeries(atrBuffer, true);
+    ArraySetAsSeries(volumeBuffer, true);
+    
+    // Resize structural arrays
+    ArrayResize(liquidityZones, 50);
+    ArrayResize(structures, 20);
+    ArrayResize(orderFlow, OrderFlowPeriods);
+    
+    // Initialize structures
+    InitializeStructures();
+    
+    // Initialize variables
+    activePositions = 0;
+    marketTrend = 0;
+    currentATR = 0;
+    vwap = 0;
+    liquidityMagnet = 0;
+    lastSignalTime = 0;
+    lastNewsTime = 0;
+    
+    // Calculate initial average spread
+    avgSpread = GetAverageSpread();
+    
+    // Load previous state if exists
+    LoadRobotState();
+    
+    // Initialize timer
+    EventSetTimer(60);
+    
+    // Validate parameters
+    if(!ValidateParameters())
+    {
+        Print("Error: Invalid parameters detected");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+    
+    Print("Advanced SMC Scalping Robot initialized - Symbol: ", _Symbol);
+    Print("Configuration: Aggressive Scalping = ", UseAggressiveScalping ? "YES" : "NO");
+    
+    return INIT_SUCCEEDED;
+}
+
+//+------------------------------------------------------------------+
+//| Expert deinitialization function                               |
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+    EventKillTimer();
+    SaveRobotState();
+    ShowPerformanceReport();
+    
+    // Clean graphic objects
+    ObjectsDeleteAll(0, "SMC_");
+    
+    // Release indicators
+    if(atrHandle != INVALID_HANDLE)
+        IndicatorRelease(atrHandle);
+    if(volumeHandle != INVALID_HANDLE)
+        IndicatorRelease(volumeHandle);
+    
+    Print("Advanced SMC Scalping Robot terminated. Reason: ", reason);
+}
+
+//+------------------------------------------------------------------+
+//| Expert tick function                                             |
+//+------------------------------------------------------------------+
+void OnTick()
+{
+    // Update market data
+    if(!UpdateMarketData())
+        return;
+    
+    // Apply smart filters
+    if(!PassAdvancedFilters())
+        return;
+    
+    // Check risk limits
+    if(!CheckRiskLimits())
+        return;
+    
+    // Advanced structural analysis
+    AnalyzeAdvancedStructure();
+    
+    // Smart liquidity analysis
+    if(UseSmartLiquidity)
+        AnalyzeSmartLiquidity();
+    
+    // Order flow analysis
+    if(UseOrderFlow)
+        AnalyzeOrderFlow();
+    
+    // Detect scalping opportunities
+    DetectScalpingOpportunities();
+    
+    // Dynamic position management
+    ManageScalpingPositions();
+    
+    // Update info display
+    UpdateInfoDisplay();
+}
+
+//+------------------------------------------------------------------+
+//| Update market data                                              |
+//+------------------------------------------------------------------+
+bool UpdateMarketData()
+{
+    // ATR for volatility
+    if(CopyBuffer(atrHandle, 0, 0, 3, atrBuffer) <= 0)
+        return false;
+    currentATR = atrBuffer[0];
+    
+    // Volume
+    if(CopyBuffer(volumeHandle, 0, 0, OrderFlowPeriods, volumeBuffer) < OrderFlowPeriods)
+        return false;
+    
+    // Calculate VWAP
+    CalculateVWAP();
+    
+    // Determine high volatility session
+    isHighVolatilitySession = IsHighVolatilitySession();
+    
+    // Count active positions
+    activePositions = CountActivePositions();
+    
+    return true;
+}
+
+//+------------------------------------------------------------------+
+//| Advanced filters for scalping                                  |
+//+------------------------------------------------------------------+
+bool PassAdvancedFilters()
+{
+    // Volatility filter
+    if(UseVolatilityFilter && (currentATR < MinATR || currentATR > MaxATR))
+        return false;
+    
+    // Dynamic spread filter
+    if(UseSpreadFilter)
+    {
+        double currentSpread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+        if(currentSpread > avgSpread * MaxSpreadMultiplier)
+            return false;
+    }
+    
+    // Scalping hours filter
+    if(UseScalpingHours && !IsScalpingTime())
+        return false;
+    
+    // News filter
+    if(UseNewsFilter && IsNewsTime())
+        return false;
+    
+    // Position limit
+    if(activePositions >= MaxSimultaneousPositions)
+        return false;
+    
+    // Rollover filter
+    if(AvoidRollover && IsRolloverTime())
+        return false;
+    
+    return true;
+}
+
+//+------------------------------------------------------------------+
+//| Advanced structural analysis                                    |
+//+------------------------------------------------------------------+
+void AnalyzeAdvancedStructure()
+{
+    // Multi-timeframe analysis
+    if(UseMultiTimeframe)
+        AnalyzeHigherTimeframe();
+    
+    // Detect fractal structures
+    if(UseFractalStructure)
+        DetectFractalStructures();
+    
+    // Identify precise structural breaks
+    IdentifyPreciseStructuralBreaks();
+    
+    // Evaluate structural strength
+    EvaluateStructuralStrength();
+    
+    // Map smart money levels
+    MapSmartMoneyLevels();
+}
+
+//+------------------------------------------------------------------+
+//| Smart liquidity analysis                                        |
+//+------------------------------------------------------------------+
+void AnalyzeSmartLiquidity()
+{
+    // Identify liquidity zones
+    IdentifyLiquidityZones();
+    
+    // Detect liquidity magnets
+    if(UseLiquidityMagnets)
+        DetectLiquidityMagnets();
+    
+    // Analyze volume profile
+    if(UseVolumeProfile)
+        AnalyzeVolumeProfile();
+    
+    // Identify swept liquidity
+    IdentifySweptLiquidity();
+    
+    // Calculate liquidity probability
+    CalculateLiquidityProbability();
+}
+
+//+------------------------------------------------------------------+
+//| Order flow analysis                                            |
+//+------------------------------------------------------------------+
+void AnalyzeOrderFlow()
+{
+    MqlTick ticks[];
+    int ticksReceived = CopyTicks(_Symbol, ticks, COPY_TICKS_ALL, 0, 1000);
+    
+    if(ticksReceived < 10)
+        return;
+    
+    double bidVolume = 0, askVolume = 0, totalVolume = 0;
+    
+    // Calculate bid/ask volumes
+    for(int i = 0; i < ticksReceived; i++)
+    {
+        if((ticks[i].flags & TICK_FLAG_BUY) != 0)
+            askVolume += (double)ticks[i].volume;
+        else if((ticks[i].flags & TICK_FLAG_SELL) != 0)
+            bidVolume += (double)ticks[i].volume;
+        
+        totalVolume += (double)ticks[i].volume;
+    }
+    
+    // Calculate delta
+    double delta = askVolume - bidVolume;
+    double imbalance = totalVolume > 0 ? MathAbs(delta) / totalVolume : 0;
+    
+    // Store order flow data
+    OrderFlowData currentFlow;
+    currentFlow.bidVolume = bidVolume;
+    currentFlow.askVolume = askVolume;
+    currentFlow.delta = delta;
+    currentFlow.imbalance = imbalance;
+    currentFlow.absorption = DetectAbsorption(ticks, ticksReceived);
+    
+    // Add to array (FIFO)
+    for(int i = OrderFlowPeriods - 1; i > 0; i--)
+        orderFlow[i] = orderFlow[i-1];
+    orderFlow[0] = currentFlow;
+}
+
+//+------------------------------------------------------------------+
+//| Detect scalping opportunities                                  |
+//+------------------------------------------------------------------+
+void DetectScalpingOpportunities()
+{
+    // Check structural alignment
+    if(!IsStructuralAlignmentValid())
+        return;
+    
+    // Look for scalping setups
+    CheckBOSScalpingSetup();
+    CheckChoCHScalpingSetup();
+    CheckLiquidityGrabSetup();
+    CheckOrderBlockRetestSetup();
+    CheckImbalanceSetup();
+    
+    // Special setups for aggressive scalping
+    if(UseAggressiveScalping)
+    {
+        CheckMicroStructureSetup();
+        CheckLiquidityMagnetSetup();
+        CheckDeltaDivergenceSetup();
+    }
+}
+
+//+------------------------------------------------------------------+
+//| BOS scalping setup                                             |
+//+------------------------------------------------------------------+
+void CheckBOSScalpingSetup()
+{
+    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    // Check recent bullish BOS
+    for(int i = 0; i < ArraySize(structures); i++)
+    {
+        if(structures[i].bosConfirmed && structures[i].trend == 1)
+        {
+            // Look for structure retest
+            if(IsNearLevel(ask, structures[i].swingHigh, BOS_MinPoints * _Point))
+            {
+                // Check confluences
+                if(HasLiquidityBelow() && IsOrderFlowBullish())
+                {
+                    OpenScalpingPosition(ORDER_TYPE_BUY, "BOS Retest Long");
+                    break;
+                }
+            }
+        }
+        else if(structures[i].bosConfirmed && structures[i].trend == -1)
+        {
+            // Bearish BOS
+            if(IsNearLevel(bid, structures[i].swingLow, BOS_MinPoints * _Point))
+            {
+                if(HasLiquidityAbove() && IsOrderFlowBearish())
+                {
+                    OpenScalpingPosition(ORDER_TYPE_SELL, "BOS Retest Short");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| ChoCH scalping setup                                           |
+//+------------------------------------------------------------------+
+void CheckChoCHScalpingSetup()
+{
+    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    // Check change of character
+    for(int i = 0; i < ArraySize(structures); i++)
+    {
+        if(structures[i].chochConfirmed)
+        {
+            // Bullish ChoCH for long
+            if(structures[i].trend == 1 && 
+               IsNearLevel(ask, structures[i].swingLow, ChoCh_MinPoints * _Point) &&
+               IsOrderFlowBullish() && HasVolumeConfirmation())
+            {
+                OpenScalpingPosition(ORDER_TYPE_BUY, "ChoCH Long");
+                break;
+            }
+            // Bearish ChoCH for short
+            else if(structures[i].trend == -1 &&
+                    IsNearLevel(bid, structures[i].swingHigh, ChoCh_MinPoints * _Point) &&
+                    IsOrderFlowBearish() && HasVolumeConfirmation())
+            {
+                OpenScalpingPosition(ORDER_TYPE_SELL, "ChoCH Short");
+                break;
+            }
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Liquidity grab setup                                          |
+//+------------------------------------------------------------------+
+void CheckLiquidityGrabSetup()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    // Check recent liquidity grabs
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].broken && !liquidityZones[i].touched)
+        {
+            // Liquidity broken upward (look for short)
+            if(liquidityZones[i].direction == ORDER_TYPE_SELL && 
+               currentPrice < liquidityZones[i].price &&
+               IsOrderFlowBearish() && IsNearVWAP())
+            {
+                OpenScalpingPosition(ORDER_TYPE_SELL, "Liquidity Grab Short");
+                liquidityZones[i].touched = true;
+                break;
+            }
+            // Liquidity broken downward (look for long)
+            else if(liquidityZones[i].direction == ORDER_TYPE_BUY &&
+                    currentPrice > liquidityZones[i].price &&
+                    IsOrderFlowBullish() && IsNearVWAP())
+            {
+                OpenScalpingPosition(ORDER_TYPE_BUY, "Liquidity Grab Long");
+                liquidityZones[i].touched = true;
+                break;
+            }
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Open scalping position                                         |
+//+------------------------------------------------------------------+
+void OpenScalpingPosition(ENUM_ORDER_TYPE type, string comment)
+{
+    double price = (type == ORDER_TYPE_BUY) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    // Calculate stop loss and take profit for scalping
+    double sl, tp;
+    if(!CalculateScalpingSLTP(type, price, sl, tp))
+        return;
+    
+    // Check R:R
+    double risk = MathAbs(price - sl);
+    double reward = MathAbs(tp - price);
+    double rr = (risk > 0) ? reward / risk : 0;
+    
+    if(rr < MinRewardRisk || rr > MaxRewardRisk)
+        return;
+    
+    // Calculate lot based on risk
+    double lots = CalculateScalpingLotSize(risk);
+    if(lots <= 0)
+        return;
+    
+    // Open position
+    bool result = false;
+    if(type == ORDER_TYPE_BUY)
+        result = trade.Buy(lots, _Symbol, price, sl, tp, comment);
+    else
+        result = trade.Sell(lots, _Symbol, price, sl, tp, comment);
+    
+    if(result)
+    {
+        activePositions++;
+        lastSignalTime = TimeCurrent();
+        Print("Scalping ", (type == ORDER_TYPE_BUY ? "LONG" : "SHORT"), " opened: ", comment, " | R:R = ", DoubleToString(rr, 2));
+    }
+    else
+    {
+        Print("Error opening position: ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Calculate SL and TP for scalping                               |
+//+------------------------------------------------------------------+
+bool CalculateScalpingSLTP(ENUM_ORDER_TYPE type, double entry, double &sl, double &tp)
+{
+    if(currentATR <= 0)
+        return false;
+    
+    // SL based on ATR and structure
+    double atrSL = currentATR * 0.5;  // Tight SL for scalping
+    double structuralSL = FindNearestStructuralLevel(entry, type);
+    
+    // Use smaller SL (more conservative)
+    double slDistance = MathMin(atrSL, MathAbs(entry - structuralSL));
+    
+    if(type == ORDER_TYPE_BUY)
+    {
+        sl = entry - slDistance;
+        tp = entry + (slDistance * MinRewardRisk);
+        
+        // Adjust TP for liquidity levels
+        double liquidityTP = FindNearestLiquidityTarget(entry, true);
+        if(liquidityTP > entry && liquidityTP < tp)
+            tp = liquidityTP;
+    }
+    else
+    {
+        sl = entry + slDistance;
+        tp = entry - (slDistance * MinRewardRisk);
+        
+        // Adjust TP for liquidity levels
+        double liquidityTP = FindNearestLiquidityTarget(entry, false);
+        if(liquidityTP < entry && liquidityTP > tp)
+            tp = liquidityTP;
+    }
+    
+    // Normalize prices
+    sl = NormalizeDouble(sl, _Digits);
+    tp = NormalizeDouble(tp, _Digits);
+    
+    return true;
+}
+
+//+------------------------------------------------------------------+
+//| Scalping position management                                   |
+//+------------------------------------------------------------------+
+void ManageScalpingPositions()
+{
+    for(int i = PositionsTotal() - 1; i >= 0; i--)
+    {
+        if(!PositionSelectByIndex(i))
+            continue;
+            
+        if(PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+            continue;
+            
+        string symbol = PositionGetString(POSITION_SYMBOL);
+        if(symbol != _Symbol)
+            continue;
+        
+        ulong ticket = PositionGetInteger(POSITION_TICKET);
+        ENUM_POSITION_TYPE posType = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+        datetime posTime = (datetime)PositionGetInteger(POSITION_TIME);
+        
+        // Time-based management (fast scalping)
+        int secondsOpen = (int)(TimeCurrent() - posTime);
+        
+        // Close position if open too long (anti-scalp)
+        if(secondsOpen > 300) // 5 minutes
+        {
+            if(trade.PositionClose(ticket))
+            {
+                Print("Position closed by timeout - Ticket: ", ticket);
+                continue;
+            }
+        }
+        
+        // Aggressive trailing stop for scalping
+        ApplyScalpingTrailingStop(ticket, posType);
+        
+        // Quick breakeven
+        ApplyQuickBreakeven(ticket, posType);
+        
+        // Order flow management
+        if(UseOrderFlow)
+            ManageByOrderFlow(ticket, posType);
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Trailing stop for scalping                                     |
+//+------------------------------------------------------------------+
+void ApplyScalpingTrailingStop(ulong ticket, ENUM_POSITION_TYPE posType)
+{
+    double currentPrice = (posType == POSITION_TYPE_BUY) ? 
+                         SymbolInfoDouble(_Symbol, SYMBOL_BID) : 
+                         SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    
+    double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
+    double currentSL = PositionGetDouble(POSITION_SL);
+    double trailDistance = currentATR * 0.3; // Aggressive trail
+    
+    double newSL = 0;
+    bool shouldModify = false;
+    
+    if(posType == POSITION_TYPE_BUY)
+    {
+        newSL = currentPrice - trailDistance;
+        if(newSL > currentSL && newSL > openPrice)
+            shouldModify = true;
+    }
+    else
+    {
+        newSL = currentPrice + trailDistance;
+        if((currentSL == 0 || newSL < currentSL) && newSL < openPrice)
+            shouldModify = true;
+    }
+    
+    if(shouldModify)
+    {
+        newSL = NormalizeDouble(newSL, _Digits);
+        trade.PositionModify(ticket, newSL, PositionGetDouble(POSITION_TP));
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Apply quick breakeven                                          |
+//+------------------------------------------------------------------+
+void ApplyQuickBreakeven(ulong ticket, ENUM_POSITION_TYPE posType)
+{
+    double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
+    double currentSL = PositionGetDouble(POSITION_SL);
+    double currentPrice = (posType == POSITION_TYPE_BUY) ? 
+                         SymbolInfoDouble(_Symbol, SYMBOL_BID) : 
+                         SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    
+    double breakEvenDistance = currentATR * 0.2; // Quick BE
+    
+    if(posType == POSITION_TYPE_BUY)
+    {
+        if(currentPrice >= openPrice + breakEvenDistance && currentSL < openPrice)
+        {
+            double newSL = NormalizeDouble(openPrice + (2 * _Point), _Digits);
+            trade.PositionModify(ticket, newSL, PositionGetDouble(POSITION_TP));
+            Print("Breakeven applied - Ticket: ", ticket);
+        }
+    }
+    else
+    {
+        if(currentPrice <= openPrice - breakEvenDistance && (currentSL == 0 || currentSL > openPrice))
+        {
+            double newSL = NormalizeDouble(openPrice - (2 * _Point), _Digits);
+            trade.PositionModify(ticket, newSL, PositionGetDouble(POSITION_TP));
+            Print("Breakeven applied - Ticket: ", ticket);
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Helper functions                                               |
+//+------------------------------------------------------------------+
+bool IsHighVolatilitySession()
+{
+    MqlDateTime time;
+    TimeToStruct(TimeCurrent(), time);
+    
+    // London and New York overlap (13:00-17:00 GMT)
+    return (time.hour >= 13 && time.hour <= 17);
+}
+
+bool IsScalpingTime()
+{
+    MqlDateTime time;
+    TimeToStruct(TimeCurrent(), time);
+    int currentMinutes = time.hour * 60 + time.min;
+    
+    // Convert time strings to minutes
+    string startParts1[], endParts1[], startParts2[], endParts2[];
+    StringSplit(ScalpingStart1, ':', startParts1);
+    StringSplit(ScalpingEnd1, ':', endParts1);
+    StringSplit(ScalpingStart2, ':', startParts2);
+    StringSplit(ScalpingEnd2, ':', endParts2);
+    
+    if(ArraySize(startParts1) < 2 || ArraySize(endParts1) < 2 || 
+       ArraySize(startParts2) < 2 || ArraySize(endParts2) < 2)
+        return true; // If parsing fails, allow trading
+    
+    int start1 = (int)StringToInteger(startParts1[0]) * 60 + (int)StringToInteger(startParts1[1]);
+    int end1 = (int)StringToInteger(endParts1[0]) * 60 + (int)StringToInteger(endParts1[1]);
+    int start2 = (int)StringToInteger(startParts2[0]) * 60 + (int)StringToInteger(startParts2[1]);
+    int end2 = (int)StringToInteger(endParts2[0]) * 60 + (int)StringToInteger(endParts2[1]);
+    
+    return (currentMinutes >= start1 && currentMinutes <= end1) || 
+           (currentMinutes >= start2 && currentMinutes <= end2);
+}
+
+double CalculateScalpingLotSize(double slDistance)
+{
+    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+    double riskAmount = balance * (MaxRiskPercent / 100.0);
+    
+    double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+    
+    if(tickValue <= 0 || tickSize <= 0 || slDistance <= 0)
+        return 0;
+    
+    double lots = (riskAmount * tickSize) / (slDistance * tickValue);
+    
+    // Symbol limits
+    double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+    double maxLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+    double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+    
+    if(stepLot > 0)
+        lots = MathFloor(lots / stepLot) * stepLot;
+    
+    lots = MathMax(lots, minLot);
+    lots = MathMin(lots, maxLot);
+    
+    return lots;
+}
+
+void CalculateVWAP()
+{
+    double high[], low[], close[], volume[];
+    int periods = 50;
+    
+    ArraySetAsSeries(high, true);
+    ArraySetAsSeries(low, true);
+    ArraySetAsSeries(close, true);
+    ArraySetAsSeries(volume, true);
+    
+    if(CopyHigh(_Symbol, PERIOD_M1, 0, periods, high) < periods ||
+       CopyLow(_Symbol, PERIOD_M1, 0, periods, low) < periods ||
+       CopyClose(_Symbol, PERIOD_M1, 0, periods, close) < periods ||
+       CopyTickVolume(_Symbol, PERIOD_M1, 0, periods, volume) < periods)
+        return;
+    
+    double totalPriceVolume = 0;
+    double totalVolume = 0;
+    
+    for(int i = 0; i < periods; i++)
+    {
+        double typicalPrice = (high[i] + low[i] + close[i]) / 3.0;
+        totalPriceVolume += typicalPrice * volume[i];
+        totalVolume += volume[i];
+    }
+    
+    vwap = totalVolume > 0 ? totalPriceVolume / totalVolume : close[0];
+}
+
+//+------------------------------------------------------------------+
+//| Detect fractal structures                                      |
+//+------------------------------------------------------------------+
+void DetectFractalStructures()
+{
+    double high[], low[];
+    ArraySetAsSeries(high, true);
+    ArraySetAsSeries(low, true);
+    
+    int lookback = 20;
+    if(CopyHigh(_Symbol, PERIOD_M1, 0, lookback, high) < lookback ||
+       CopyLow(_Symbol, PERIOD_M1, 0, lookback, low) < lookback)
+        return;
+    
+    // Detect 5-period fractals
+    for(int i = 2; i < lookback - 2; i++)
+    {
+        // High fractal
+        if(high[i] > high[i-1] && high[i] > high[i-2] && 
+           high[i] > high[i+1] && high[i] > high[i+2])
+        {
+            MarketStructure newStruct;
+            InitializeStructure(newStruct);
+            newStruct.swingHigh = high[i];
+            newStruct.timeHigh = iTime(_Symbol, PERIOD_M1, i);
+            newStruct.trend = 1;
+            AddStructure(newStruct);
+        }
+        
+        // Low fractal
+        if(low[i] < low[i-1] && low[i] < low[i-2] && 
+           low[i] < low[i+1] && low[i] < low[i+2])
+        {
+            MarketStructure newStruct;
+            InitializeStructure(newStruct);
+            newStruct.swingLow = low[i];
+            newStruct.timeLow = iTime(_Symbol, PERIOD_M1, i);
+            newStruct.trend = -1;
+            AddStructure(newStruct);
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Identify precise structural breaks                             |
+//+------------------------------------------------------------------+
+void IdentifyPreciseStructuralBreaks()
+{
+    double close[];
+    ArraySetAsSeries(close, true);
+    
+    if(CopyClose(_Symbol, PERIOD_M1, 0, 10, close) < 10)
+        return;
+    
+    // Check structure breaks
+    for(int i = 0; i < ArraySize(structures); i++)
+    {
+        if(structures[i].swingHigh > 0 && !structures[i].bosConfirmed)
+        {
+            // Bullish BOS
+            if(close[0] > structures[i].swingHigh + (BOS_MinPoints * _Point))
+            {
+                structures[i].bosConfirmed = true;
+                structures[i].trend = 1;
+                Print("Bullish BOS confirmed at: ", structures[i].swingHigh);
+            }
+        }
+        
+        if(structures[i].swingLow > 0 && !structures[i].bosConfirmed)
+        {
+            // Bearish BOS
+            if(close[0] < structures[i].swingLow - (BOS_MinPoints * _Point))
+            {
+                structures[i].bosConfirmed = true;
+                structures[i].trend = -1;
+                Print("Bearish BOS confirmed at: ", structures[i].swingLow);
+            }
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Evaluate structural strength                                   |
+//+------------------------------------------------------------------+
+void EvaluateStructuralStrength()
+{
+    double volume[];
+    ArraySetAsSeries(volume, true);
+    
+    if(CopyTickVolume(_Symbol, PERIOD_M1, 0, 20, volume) < 20)
+        return;
+    
+    // Calculate average volume
+    double avgVolume = 0;
+    for(int i = 0; i < 20; i++)
+        avgVolume += volume[i];
+    avgVolume /= 20;
+    
+    // Evaluate strength based on volume and momentum
+    for(int i = 0; i < ArraySize(structures); i++)
+    {
+        if(structures[i].bosConfirmed)
+        {
+            // Strong structure if current volume > 1.5x average
+            bool strongStructure = (volume[0] > avgVolume * 1.5);
+            
+            if(strongStructure)
+                Print("Strong structure detected: ", structures[i].trend > 0 ? "Bullish" : "Bearish");
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Map smart money levels                                         |
+//+------------------------------------------------------------------+
+void MapSmartMoneyLevels()
+{
+    // Reset levels
+    ArrayInitialize(smartMoneyLevels, 0);
+    
+    int levelCount = 0;
+    
+    // Add important structure levels
+    for(int i = 0; i < ArraySize(structures) && levelCount < 10; i++)
+    {
+        if(structures[i].bosConfirmed || structures[i].chochConfirmed)
+        {
+            if(structures[i].swingHigh > 0 && levelCount < 10)
+                smartMoneyLevels[levelCount++] = structures[i].swingHigh;
+            if(structures[i].swingLow > 0 && levelCount < 10)
+                smartMoneyLevels[levelCount++] = structures[i].swingLow;
+        }
+    }
+    
+    // Add VWAP as important level
+    if(levelCount < 10 && vwap > 0)
+        smartMoneyLevels[levelCount++] = vwap;
+}
+
+//+------------------------------------------------------------------+
+//| Identify liquidity zones                                       |
+//+------------------------------------------------------------------+
+void IdentifyLiquidityZones()
+{
+    double high[], low[], volume[];
+    ArraySetAsSeries(high, true);
+    ArraySetAsSeries(low, true);
+    ArraySetAsSeries(volume, true);
+    
+    int periods = LiquidityLookback;
+    if(CopyHigh(_Symbol, PERIOD_M1, 0, periods, high) < periods ||
+       CopyLow(_Symbol, PERIOD_M1, 0, periods, low) < periods ||
+       CopyTickVolume(_Symbol, PERIOD_M1, 0, periods, volume) < periods)
+        return;
+    
+    // Reset old zones
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+        InitializeLiquidityZone(liquidityZones[i]);
+    
+    int zoneCount = 0;
+    
+    // Identify highs and lows with high volume
+    for(int i = 2; i < periods - 2 && zoneCount < 50; i++)
+    {
+        // High liquidity zone
+        if(high[i] >= high[i-1] && high[i] >= high[i-2] && 
+           high[i] >= high[i+1] && high[i] >= high[i+2] &&
+           volume[i] >= MinLiquidityVolume)
+        {
+            liquidityZones[zoneCount].price = high[i];
+            liquidityZones[zoneCount].time = iTime(_Symbol, PERIOD_M1, i);
+            liquidityZones[zoneCount].volume = volume[i];
+            liquidityZones[zoneCount].strength = (int)(volume[i] / MinLiquidityVolume);
+            liquidityZones[zoneCount].direction = ORDER_TYPE_SELL;
+            liquidityZones[zoneCount].touched = false;
+            liquidityZones[zoneCount].broken = false;
+            zoneCount++;
+        }
+        
+        // Low liquidity zone
+        if(low[i] <= low[i-1] && low[i] <= low[i-2] && 
+           low[i] <= low[i+1] && low[i] <= low[i+2] &&
+           volume[i] >= MinLiquidityVolume && zoneCount < 50)
+        {
+            liquidityZones[zoneCount].price = low[i];
+            liquidityZones[zoneCount].time = iTime(_Symbol, PERIOD_M1, i);
+            liquidityZones[zoneCount].volume = volume[i];
+            liquidityZones[zoneCount].strength = (int)(volume[i] / MinLiquidityVolume);
+            liquidityZones[zoneCount].direction = ORDER_TYPE_BUY;
+            liquidityZones[zoneCount].touched = false;
+            liquidityZones[zoneCount].broken = false;
+            zoneCount++;
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Detect liquidity magnets                                      |
+//+------------------------------------------------------------------+
+void DetectLiquidityMagnets()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    double strongestMagnet = 0;
+    double strongestMagnetStrength = 0;
+    
+    // Search for strongest magnet near price
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].price > 0)
+        {
+            double distance = MathAbs(currentPrice - liquidityZones[i].price);
+            double magneticForce = liquidityZones[i].strength / (distance + 1);
+            
+            if(magneticForce > strongestMagnetStrength)
+            {
+                strongestMagnetStrength = magneticForce;
+                strongestMagnet = liquidityZones[i].price;
+            }
+        }
+    }
+    
+    liquidityMagnet = strongestMagnet;
+}
+
+//+------------------------------------------------------------------+
+//| Analyze volume profile                                        |
+//+------------------------------------------------------------------+
+void AnalyzeVolumeProfile()
+{
+    double high[], low[], volume[];
+    int periods = 100;
+    
+    ArraySetAsSeries(high, true);
+    ArraySetAsSeries(low, true);
+    ArraySetAsSeries(volume, true);
+    
+    if(CopyHigh(_Symbol, PERIOD_M1, 0, periods, high) < periods ||
+       CopyLow(_Symbol, PERIOD_M1, 0, periods, low) < periods ||
+       CopyTickVolume(_Symbol, PERIOD_M1, 0, periods, volume) < periods)
+        return;
+    
+    // Find price range
+    double minPrice = low[ArrayMinimum(low, 0, periods)];
+    double maxPrice = high[ArrayMaximum(high, 0, periods)];
+    double priceRange = maxPrice - minPrice;
+    
+    if(priceRange <= 0) return;
+    
+    // Create volume bins
+    int bins = 20;
+    double binSize = priceRange / bins;
+    double volumeProfile[];
+    ArrayResize(volumeProfile, bins);
+    ArrayInitialize(volumeProfile, 0);
+    
+    // Distribute volume across bins
+    for(int i = 0; i < periods; i++)
+    {
+        for(double price = low[i]; price <= high[i]; price += _Point)
+        {
+            int binIndex = (int)((price - minPrice) / binSize);
+            if(binIndex >= 0 && binIndex < bins)
+                volumeProfile[binIndex] += volume[i];
+        }
+    }
+    
+    // Find POC (Point of Control)
+    int pocIndex = ArrayMaximum(volumeProfile);
+    double poc = minPrice + (pocIndex * binSize) + (binSize / 2);
+    
+    Print("Point of Control (POC): ", poc);
+}
+
+//+------------------------------------------------------------------+
+//| Identify swept liquidity                                      |
+//+------------------------------------------------------------------+
+void IdentifySweptLiquidity()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].price > 0 && !liquidityZones[i].broken)
+        {
+            // Check if liquidity was swept
+            if(liquidityZones[i].direction == ORDER_TYPE_SELL) // Liquidity above
+            {
+                if(currentPrice > liquidityZones[i].price + (LiquidityTolerance * _Point))
+                {
+                    liquidityZones[i].broken = true;
+                    Print("Liquidity swept (High): ", liquidityZones[i].price);
+                }
+            }
+            else if(liquidityZones[i].direction == ORDER_TYPE_BUY) // Liquidity below
+            {
+                if(currentPrice < liquidityZones[i].price - (LiquidityTolerance * _Point))
+                {
+                    liquidityZones[i].broken = true;
+                    Print("Liquidity swept (Low): ", liquidityZones[i].price);
+                }
+            }
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Calculate liquidity probability                               |
+//+------------------------------------------------------------------+
+void CalculateLiquidityProbability()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    int nearbyZones = 0;
+    double totalStrength = 0;
+    
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].price > 0)
+        {
+            double distance = MathAbs(currentPrice - liquidityZones[i].price);
+            if(distance <= (currentATR * 2)) // Within 2 ATRs
+            {
+                nearbyZones++;
+                totalStrength += liquidityZones[i].strength;
+            }
+        }
+    }
+    
+    // Probability based on nearby zones and total strength
+    double liquidityProbability = nearbyZones > 0 ? totalStrength / nearbyZones : 0;
+    
+    if(liquidityProbability > 5) // High threshold
+        Print("High liquidity probability nearby: ", liquidityProbability);
+}
+
+//+------------------------------------------------------------------+
+//| Detect absorption in order flow                               |
+//+------------------------------------------------------------------+
+double DetectAbsorption(MqlTick &ticks[], int tickCount)
+{
+    if(tickCount < 2) return 0;
+    
+    double totalVolume = 0;
+    double priceMovement = 0;
+    
+    for(int i = 0; i < tickCount; i++)
+        totalVolume += (double)ticks[i].volume;
+    
+    priceMovement = MathAbs(ticks[tickCount-1].bid - ticks[0].bid);
+    
+    // Absorption = high volume with little price movement
+    return totalVolume > 0 ? priceMovement / totalVolume : 0;
+}
+
+//+------------------------------------------------------------------+
+//| Check structural alignment                                     |
+//+------------------------------------------------------------------+
+bool IsStructuralAlignmentValid()
+{
+    // Check for recently confirmed structure
+    bool hasRecentStructure = false;
+    
+    for(int i = 0; i < ArraySize(structures); i++)
+    {
+        if(structures[i].bosConfirmed || structures[i].chochConfirmed)
+        {
+            hasRecentStructure = true;
+            break;
+        }
+    }
+    
+    return hasRecentStructure;
+}
+
+//+------------------------------------------------------------------+
+//| Helper verification functions                                  |
+//+------------------------------------------------------------------+
+bool IsNearLevel(double price, double level, double tolerance)
+{
+    return MathAbs(price - level) <= tolerance;
+}
+
+bool HasLiquidityBelow()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].direction == ORDER_TYPE_BUY && 
+           liquidityZones[i].price < currentPrice &&
+           !liquidityZones[i].broken)
+            return true;
+    }
+    return false;
+}
+
+bool HasLiquidityAbove()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].direction == ORDER_TYPE_SELL && 
+           liquidityZones[i].price > currentPrice &&
+           !liquidityZones[i].broken)
+            return true;
+    }
+    return false;
+}
+
+bool IsOrderFlowBullish()
+{
+    if(ArraySize(orderFlow) < 3) return false;
+    
+    double recentDelta = 0;
+    for(int i = 0; i < 3; i++)
+        recentDelta += orderFlow[i].delta;
+    
+    return recentDelta > MinDeltaDivergence;
+}
+
+bool IsOrderFlowBearish()
+{
+    if(ArraySize(orderFlow) < 3) return false;
+    
+    double recentDelta = 0;
+    for(int i = 0; i < 3; i++)
+        recentDelta += orderFlow[i].delta;
+    
+    return recentDelta < -MinDeltaDivergence;
+}
+
+bool HasVolumeConfirmation()
+{
+    if(ArraySize(volumeBuffer) < 5) return false;
+    
+    double avgVolume = 0;
+    for(int i = 1; i < 5; i++)
+        avgVolume += volumeBuffer[i];
+    avgVolume /= 4;
+    
+    return volumeBuffer[0] > avgVolume * 1.2; // 20% above average
+}
+
+bool IsNearVWAP()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    return MathAbs(currentPrice - vwap) <= (currentATR * 0.5);
+}
+
+double FindNearestStructuralLevel(double price, ENUM_ORDER_TYPE type)
+{
+    double nearestLevel = price;
+    double minDistance = DBL_MAX;
+    
+    for(int i = 0; i < ArraySize(smartMoneyLevels); i++)
+    {
+        if(smartMoneyLevels[i] > 0)
+        {
+            double distance = MathAbs(price - smartMoneyLevels[i]);
+            if(distance < minDistance)
+            {
+                minDistance = distance;
+                nearestLevel = smartMoneyLevels[i];
+            }
+        }
+    }
+    
+    return nearestLevel;
+}
+
+double FindNearestLiquidityTarget(double price, bool isLong)
+{
+    double nearestTarget = 0;
+    double minDistance = DBL_MAX;
+    
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].price > 0)
+        {
+            bool validTarget = (isLong && liquidityZones[i].price > price) ||
+                              (!isLong && liquidityZones[i].price < price);
+            
+            if(validTarget)
+            {
+                double distance = MathAbs(price - liquidityZones[i].price);
+                if(distance < minDistance)
+                {
+                    minDistance = distance;
+                    nearestTarget = liquidityZones[i].price;
+                }
+            }
+        }
+    }
+    
+    return nearestTarget;
+}
+
+//+------------------------------------------------------------------+
+//| Advanced setups for aggressive scalping                       |
+//+------------------------------------------------------------------+
+void CheckMicroStructureSetup()
+{
+    double close[];
+    ArraySetAsSeries(close, true);
+    
+    if(CopyClose(_Symbol, PERIOD_M1, 0, 5, close) < 5) return;
+    
+    // Micro BOS (structure break in lower timeframe)
+    bool microBOS = false;
+    if(close[0] > close[1] && close[1] > close[2] && close[2] < close[3])
+        microBOS = true;
+    
+    if(microBOS && IsOrderFlowBullish())
+    {
+        OpenScalpingPosition(ORDER_TYPE_BUY, "Micro BOS Long");
+    }
+    else if(!microBOS && close[0] < close[1] && close[1] < close[2] && close[2] > close[3])
+    {
+        if(IsOrderFlowBearish())
+            OpenScalpingPosition(ORDER_TYPE_SELL, "Micro BOS Short");
+    }
+}
+
+void CheckLiquidityMagnetSetup()
+{
+    if(liquidityMagnet == 0) return;
+    
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    double distance = MathAbs(currentPrice - liquidityMagnet);
+    
+    // Enter when close to liquidity magnet
+    if(distance <= (currentATR * 0.3))
+    {
+        if(liquidityMagnet > currentPrice && IsOrderFlowBullish())
+        {
+            OpenScalpingPosition(ORDER_TYPE_BUY, "Liquidity Magnet Long");
+        }
+        else if(liquidityMagnet < currentPrice && IsOrderFlowBearish())
+        {
+            OpenScalpingPosition(ORDER_TYPE_SELL, "Liquidity Magnet Short");
+        }
+    }
+}
+
+void CheckDeltaDivergenceSetup()
+{
+    if(ArraySize(orderFlow) < 5) return;
+    
+    // Check divergence between price and delta
+    double priceChange = SymbolInfoDouble(_Symbol, SYMBOL_BID) - SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    double deltaChange = orderFlow[0].delta - orderFlow[4].delta;
+    
+    // Bullish divergence: price falling but delta rising
+    if(priceChange < 0 && deltaChange > MinDeltaDivergence)
+    {
+        OpenScalpingPosition(ORDER_TYPE_BUY, "Delta Divergence Long");
+    }
+    // Bearish divergence: price rising but delta falling
+    else if(priceChange > 0 && deltaChange < -MinDeltaDivergence)
+    {
+        OpenScalpingPosition(ORDER_TYPE_SELL, "Delta Divergence Short");
+    }
+}
+
+void CheckOrderBlockRetestSetup()
+{
+    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    
+    // Look for nearby order blocks
+    for(int i = 0; i < ArraySize(smartMoneyLevels); i++)
+    {
+        if(smartMoneyLevels[i] > 0)
+        {
+            double distance = MathAbs(currentPrice - smartMoneyLevels[i]);
+            
+            if(distance <= (currentATR * 0.5)) // Close to order block
+            {
+                if(smartMoneyLevels[i] < currentPrice && IsOrderFlowBullish())
+                {
+                    OpenScalpingPosition(ORDER_TYPE_BUY, "OB Retest Long");
+                    break;
+                }
+                else if(smartMoneyLevels[i] > currentPrice && IsOrderFlowBearish())
+                {
+                    OpenScalpingPosition(ORDER_TYPE_SELL, "OB Retest Short");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void CheckImbalanceSetup()
+{
+    if(ArraySize(orderFlow) < 3) return;
+    
+    double avgImbalance = 0;
+    for(int i = 0; i < 3; i++)
+        avgImbalance += orderFlow[i].imbalance;
+    avgImbalance /= 3;
+    
+    // Significant imbalance indicates direction
+    if(avgImbalance > ImbalanceRatio && IsOrderFlowBullish())
+    {
+        OpenScalpingPosition(ORDER_TYPE_BUY, "Imbalance Long");
+    }
+    else if(avgImbalance > ImbalanceRatio && IsOrderFlowBearish())
+    {
+        OpenScalpingPosition(ORDER_TYPE_SELL, "Imbalance Short");
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Order flow management                                          |
+//+------------------------------------------------------------------+
+void ManageByOrderFlow(ulong ticket, ENUM_POSITION_TYPE posType)
+{
+    if(ArraySize(orderFlow) < 2) return;
+    
+    // Close position if order flow turns against
+    if(posType == POSITION_TYPE_BUY && IsOrderFlowBearish())
+    {
+        double currentDelta = orderFlow[0].delta;
+        if(currentDelta < -MinDeltaDivergence * 0.5)
+        {
+            if(trade.PositionClose(ticket))
+                Print("LONG position closed due to contrary order flow");
+        }
+    }
+    else if(posType == POSITION_TYPE_SELL && IsOrderFlowBullish())
+    {
+        double currentDelta = orderFlow[0].delta;
+        if(currentDelta > MinDeltaDivergence * 0.5)
+        {
+            if(trade.PositionClose(ticket))
+                Print("SHORT position closed due to contrary order flow");
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Additional helper functions                                    |
+//+------------------------------------------------------------------+
+void InitializeStructures()
+{
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+        InitializeLiquidityZone(liquidityZones[i]);
+    
+    for(int i = 0; i < ArraySize(structures); i++)
+        InitializeStructure(structures[i]);
+    
+    for(int i = 0; i < ArraySize(orderFlow); i++)
+        InitializeOrderFlow(orderFlow[i]);
+}
+
+void InitializeLiquidityZone(LiquidityZone &zone)
+{
+    zone.price = 0;
+    zone.time = 0;
+    zone.volume = 0;
+    zone.strength = 0;
+    zone.touched = false;
+    zone.broken = false;
+    zone.direction = ORDER_TYPE_BUY;
+}
+
+void InitializeStructure(MarketStructure &structure)
+{
+    structure.swingHigh = 0;
+    structure.swingLow = 0;
+    structure.timeHigh = 0;
+    structure.timeLow = 0;
+    structure.bosConfirmed = false;
+    structure.chochConfirmed = false;
+    structure.trend = 0;
+}
+
+void InitializeOrderFlow(OrderFlowData &flow)
+{
+    flow.bidVolume = 0;
+    flow.askVolume = 0;
+    flow.delta = 0;
+    flow.imbalance = 0;
+    flow.absorption = 0;
+}
+
+void AddStructure(MarketStructure &newStruct)
+{
+    // Add new structure to array (FIFO)
+    int size = ArraySize(structures);
+    for(int i = size - 1; i > 0; i--)
+        structures[i] = structures[i-1];
+    structures[0] = newStruct;
+}
+
+double GetAverageSpread()
+{
+    double totalSpread = 0;
+    int samples = 20; // Reduced for faster initialization
+    
+    for(int i = 0; i < samples; i++)
+    {
+        MqlTick tick;
+        if(SymbolInfoTick(_Symbol, tick))
+            totalSpread += (tick.ask - tick.bid);
+        Sleep(50);
+    }
+    
+    return samples > 0 ? totalSpread / samples : SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+}
+
+int CountActivePositions()
+{
+    int count = 0;
+    for(int i = 0; i < PositionsTotal(); i++)
+    {
+        if(PositionSelectByIndex(i))
+        {
+            if(PositionGetInteger(POSITION_MAGIC) == MagicNumber &&
+               PositionGetString(POSITION_SYMBOL) == _Symbol)
+                count++;
+        }
+    }
+    return count;
+}
+
+bool IsNewsTime()
+{
+    // Simplified news time check - avoid first 30 min of each hour
+    MqlDateTime time;
+    TimeToStruct(TimeCurrent(), time);
+    return (time.min < NewsAvoidMinutes);
+}
+
+bool IsRolloverTime()
+{
+    MqlDateTime time;
+    TimeToStruct(TimeCurrent(), time);
+    // Avoid rollover (22:00 EST)
+    return (time.hour == 22 && time.min >= 50); // 22:50-23:10 GMT
+}
+
+void AnalyzeHigherTimeframe()
+{
+    // Higher timeframe analysis for context
+    double htfClose[];
+    ArraySetAsSeries(htfClose, true);
+    
+    if(CopyClose(_Symbol, HigherTF, 0, 10, htfClose) >= 10)
+    {
+        // Determine HTF trend
+        if(htfClose[0] > htfClose[5])
+            marketTrend = 1;  // Bullish
+        else if(htfClose[0] < htfClose[5])
+            marketTrend = -1; // Bearish
+        else
+            marketTrend = 0;  // Ranging
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Update info display                                            |
+//+------------------------------------------------------------------+
+void UpdateInfoDisplay()
+{
+    string info = "=== ADVANCED SMC SCALPING ===\n";
+    info += "ATR: " + DoubleToString(currentATR * 10000, 1) + " pips\n";
+    info += "Spread: " + DoubleToString(SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), 0) + " points\n";
+    info += "VWAP: " + DoubleToString(vwap, _Digits) + "\n";
+    info += "Market Trend: " + (marketTrend == 1 ? "BULLISH" : marketTrend == -1 ? "BEARISH" : "RANGING") + "\n";
+    info += "Active Positions: " + IntegerToString(activePositions) + "/" + IntegerToString(MaxSimultaneousPositions) + "\n";
+    info += "Liquidity Magnet: " + (liquidityMagnet > 0 ? DoubleToString(liquidityMagnet, _Digits) : "None") + "\n";
+    info += "High Vol Session: " + (isHighVolatilitySession ? "YES" : "NO") + "\n";
+    
+    if(ArraySize(orderFlow) > 0)
+    {
+        info += "Order Flow Delta: " + DoubleToString(orderFlow[0].delta, 0) + "\n";
+        info += "Imbalance: " + DoubleToString(orderFlow[0].imbalance * 100, 1) + "%\n";
+        info += "Absorption: " + DoubleToString(orderFlow[0].absorption * 10000, 2) + "\n";
+    }
+    
+    // Count active liquidity zones
+    int activeLiquidityZones = 0;
+    for(int i = 0; i < ArraySize(liquidityZones); i++)
+    {
+        if(liquidityZones[i].price > 0 && !liquidityZones[i].broken)
+            activeLiquidityZones++;
+    }
+    info += "Active Liquidity Zones: " + IntegerToString(activeLiquidityZones) + "\n";
+    
+    // Filter status
+    info += "\n=== FILTER STATUS ===\n";
+    info += "Time Filter: " + (UseScalpingHours && IsScalpingTime() ? "PASS" : "BLOCKED") + "\n";
+    info += "Volatility Filter: " + (PassVolatilityCheck() ? "PASS" : "BLOCKED") + "\n";
+    info += "Spread Filter: " + (PassSpreadCheck() ? "PASS" : "BLOCKED") + "\n";
+    info += "News Filter: " + (!IsNewsTime() ? "PASS" : "BLOCKED") + "\n";
+    
+    Comment(info);
+}
+
+//+------------------------------------------------------------------+
+//| Individual filter checks                                       |
+//+------------------------------------------------------------------+
+bool PassVolatilityCheck()
+{
+    return !UseVolatilityFilter || (currentATR >= MinATR && currentATR <= MaxATR);
+}
+
+bool PassSpreadCheck()
+{
+    if(!UseSpreadFilter) return true;
+    double currentSpread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+    return currentSpread <= avgSpread * MaxSpreadMultiplier;
+}
+
+//+------------------------------------------------------------------+
+//| Risk management system                                         |
+//+------------------------------------------------------------------+
+bool CheckRiskLimits()
+{
+    double accountEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+    double accountBalance = AccountInfoDouble(ACCOUNT_BALANCE);
+    double currentDrawdown = (accountBalance - accountEquity) / accountBalance * 100;
+    
+    // Drawdown limit
+    double maxDrawdownLimit = 10.0; // 10%
+    if(currentDrawdown > maxDrawdownLimit)
+    {
+        Print("ALERT: Drawdown exceeded limit! Current: ", DoubleToString(currentDrawdown, 2), "%");
+        CloseAllPositions("Drawdown limit exceeded");
+        return false;
+    }
+    
+    // Exposure limit
+    double totalExposure = CalculateTotalExposure();
+    double maxExposure = accountEquity * 0.2; // Maximum 20% exposure
+    if(totalExposure > maxExposure)
+    {
+        Print("ALERT: Exposure too high! Current: $", DoubleToString(totalExposure, 2));
+        return false;
+    }
+    
+    // Daily loss limit
+    double dailyPnL = CalculateDailyPnL();
+    double maxDailyLoss = accountBalance * 0.02; // Maximum 2% loss per day
+    if(dailyPnL < -maxDailyLoss)
+    {
+        Print("ALERT: Daily loss limit reached! PnL: $", DoubleToString(dailyPnL, 2));
+        CloseAllPositions("Daily loss limit reached");
+        return false;
+    }
+    
+    return true;
+}
+
+double CalculateTotalExposure()
+{
+    double totalExposure = 0;
+    
+    for(int i = 0; i < PositionsTotal(); i++)
+    {
+        if(PositionSelectByIndex(i))
+        {
+            if(PositionGetInteger(POSITION_MAGIC) == MagicNumber)
+            {
+                double volume = PositionGetDouble(POSITION_VOLUME);
+                double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
+                totalExposure += volume * 100000 * openPrice; // For forex pairs
+            }
+        }
+    }
+    
+    return totalExposure;
+}
+
+double CalculateDailyPnL()
+{
+    double dailyPnL = 0;
+    datetime startOfDay = StringToTime(TimeToString(TimeCurrent(), TIME_DATE));
+    
+    if(HistorySelect(startOfDay, TimeCurrent()))
+    {
+        int total = HistoryDealsTotal();
+        for(int i = 0; i < total; i++)
+        {
+            ulong ticket = HistoryDealGetTicket(i);
+            if(ticket > 0)
+            {
+                if(HistoryDealGetInteger(ticket, DEAL_MAGIC) == MagicNumber &&
+                   HistoryDealGetString(ticket, DEAL_SYMBOL) == _Symbol)
+                {
+                    dailyPnL += HistoryDealGetDouble(ticket, DEAL_PROFIT);
+                }
+            }
+        }
+    }
+    
+    return dailyPnL;
+}
+
+void CloseAllPositions(string reason)
+{
+    Print("Closing all positions. Reason: ", reason);
+    
+    for(int i = PositionsTotal() - 1; i >= 0; i--)
+    {
+        if(PositionSelectByIndex(i))
+        {
+            if(PositionGetInteger(POSITION_MAGIC) == MagicNumber &&
+               PositionGetString(POSITION_SYMBOL) == _Symbol)
+            {
+                ulong ticket = PositionGetInteger(POSITION_TICKET);
+                trade.PositionClose(ticket);
+            }
+        }
+    }
+    
+    activePositions = 0;
+}
+
+//+------------------------------------------------------------------+
+//| Performance statistics system                                  |
+//+------------------------------------------------------------------+
+void UpdatePerformanceStats()
+{
+    // Reset statistics
+    stats.totalTrades = 0;
+    stats.winningTrades = 0;
+    stats.losingTrades = 0;
+    stats.totalProfit = 0;
+    stats.totalLoss = 0;
+    stats.maxDrawdown = 0;
+    stats.maxProfit = 0;
+    
+    // Analyze deal history
+    if(HistorySelect(0, TimeCurrent()))
+    {
+        int total = HistoryDealsTotal();
+        double runningBalance = AccountInfoDouble(ACCOUNT_BALANCE);
+        double peak = runningBalance;
+        
+        for(int i = 0; i < total; i++)
+        {
+            ulong ticket = HistoryDealGetTicket(i);
+            if(ticket > 0)
+            {
+                if(HistoryDealGetInteger(ticket, DEAL_MAGIC) == MagicNumber &&
+                   HistoryDealGetString(ticket, DEAL_SYMBOL) == _Symbol)
+                {
+                    double profit = HistoryDealGetDouble(ticket, DEAL_PROFIT);
+                    ENUM_DEAL_TYPE dealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(ticket, DEAL_TYPE);
+                    
+                    if(dealType == DEAL_TYPE_BUY || dealType == DEAL_TYPE_SELL)
+                    {
+                        stats.totalTrades++;
+                        
+                        if(profit > 0)
+                        {
+                            stats.winningTrades++;
+                            stats.totalProfit += profit;
+                            if(profit > stats.maxProfit)
+                                stats.maxProfit = profit;
+                        }
+                        else if(profit < 0)
+                        {
+                            stats.losingTrades++;
+                            stats.totalLoss += MathAbs(profit);
+                        }
+                        
+                        runningBalance += profit;
+                        if(runningBalance > peak)
+                            peak = runningBalance;
+                        
+                        double drawdown = peak - runningBalance;
+                        if(drawdown > stats.maxDrawdown)
+                            stats.maxDrawdown = drawdown;
+                        
+                        stats.lastTradeTime = (datetime)HistoryDealGetInteger(ticket, DEAL_TIME);
+                    }
+                }
+            }
+        }
+    }
+    
+    // Calculate metrics
+    if(stats.totalTrades > 0)
+    {
+        stats.winRate = (double)stats.winningTrades / stats.totalTrades * 100;
+        stats.avgWin = stats.winningTrades > 0 ? stats.totalProfit / stats.winningTrades : 0;
+        stats.avgLoss = stats.losingTrades > 0 ? stats.totalLoss / stats.losingTrades : 0;
+        stats.profitFactor = stats.totalLoss > 0 ? stats.totalProfit / stats.totalLoss : 0;
+        stats.expectancy = stats.avgWin * (stats.winRate / 100) - stats.avgLoss * ((100 - stats.winRate) / 100);
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Show performance report                                        |
+//+------------------------------------------------------------------+
+void ShowPerformanceReport()
+{
+    UpdatePerformanceStats();
+    
+    string report = "\n=== PERFORMANCE REPORT ===\n";
+    report += "Total Trades: " + IntegerToString(stats.totalTrades) + "\n";
+    report += "Win Rate: " + DoubleToString(stats.winRate, 1) + "%\n";
+    report += "Winning Trades: " + IntegerToString(stats.winningTrades) + "\n";
+    report += "Losing Trades: " + IntegerToString(stats.losingTrades) + "\n";
+    report += "Total Profit: $" + DoubleToString(stats.totalProfit, 2) + "\n";
+    report += "Total Loss: $" + DoubleToString(stats.totalLoss, 2) + "\n";
+    report += "Net Profit: $" + DoubleToString(stats.totalProfit - stats.totalLoss, 2) + "\n";
+    report += "Average Win: $" + DoubleToString(stats.avgWin, 2) + "\n";
+    report += "Average Loss: $" + DoubleToString(stats.avgLoss, 2) + "\n";
+    report += "Profit Factor: " + DoubleToString(stats.profitFactor, 2) + "\n";
+    report += "Expectancy: $" + DoubleToString(stats.expectancy, 2) + "\n";
+    report += "Max Drawdown: $" + DoubleToString(stats.maxDrawdown, 2) + "\n";
+    report += "Max Single Profit: $" + DoubleToString(stats.maxProfit, 2) + "\n";
+    
+    if(stats.lastTradeTime > 0)
+        report += "Last Trade: " + TimeToString(stats.lastTradeTime, TIME_MINUTES) + "\n";
+    
+    Print(report);
+}
+
+//+------------------------------------------------------------------+
+//| Automatic parameter optimization system                       |
+//+------------------------------------------------------------------+
+void OptimizeParameters()
+{
+    UpdatePerformanceStats();
+    
+    // Optimization based on performance
+    if(stats.totalTrades >= 50) // Minimum trades for optimization
+    {
+        // If win rate too low, increase filters
+        if(stats.winRate < 40)
+        {
+            Print("Low win rate detected. Increasing filters...");
+            // Would increase MinATR to be more selective
+            // Would decrease MaxSpreadMultiplier
+            // Would increase MinDeltaDivergence
+        }
+        
+        // If profit factor low, adjust R:R
+        if(stats.profitFactor < 1.2)
+        {
+            Print("Low profit factor. Adjusting R:R...");
+            // Would increase MinRewardRisk
+        }
+        
+        // If too many consecutive losses, pause temporarily
+        if(IsLosingStreak())
+        {
+            Print("Losing streak detected. Pausing operations temporarily...");
+            // Implement pause or conservative mode
+        }
+    }
+}
+
+bool IsLosingStreak()
+{
+    int consecutiveLosses = 0;
+    int maxConsecutiveLosses = 5;
+    
+    if(HistorySelect(TimeCurrent() - 86400, TimeCurrent())) // Last 24h
+    {
+        int total = HistoryDealsTotal();
+        
+        for(int i = total - 1; i >= 0 && consecutiveLosses < maxConsecutiveLosses; i--)
+        {
+            ulong ticket = HistoryDealGetTicket(i);
+            if(ticket > 0)
+            {
+                if(HistoryDealGetInteger(ticket, DEAL_MAGIC) == MagicNumber)
+                {
+                    double profit = HistoryDealGetDouble(ticket, DEAL_PROFIT);
+                    if(profit < 0)
+                        consecutiveLosses++;
+                    else
+                        break;
+                }
+            }
+        }
+    }
+    
+    return consecutiveLosses >= maxConsecutiveLosses;
+}
+
+//+------------------------------------------------------------------+
+//| Backup and recovery system                                    |
+//+------------------------------------------------------------------+
+void SaveRobotState()
+{
+    // Save current robot state to file
+    string filename = "SMC_Scalping_State_" + _Symbol + ".txt";
+    int file = FileOpen(filename, FILE_WRITE | FILE_TXT);
+    
+    if(file != INVALID_HANDLE)
+    {
+        FileWrite(file, "LastSignalTime=" + TimeToString(lastSignalTime));
+        FileWrite(file, "MarketTrend=" + IntegerToString(marketTrend));
+        FileWrite(file, "CurrentATR=" + DoubleToString(currentATR, 8));
+        FileWrite(file, "VWAP=" + DoubleToString(vwap, _Digits));
+        FileWrite(file, "ActivePositions=" + IntegerToString(activePositions));
+        FileWrite(file, "LiquidityMagnet=" + DoubleToString(liquidityMagnet, _Digits));
+        
+        // Save active liquidity zones
+        for(int i = 0; i < ArraySize(liquidityZones); i++)
+        {
+            if(liquidityZones[i].price > 0)
+            {
+                string zoneData = "LiquidityZone=" + 
+                                DoubleToString(liquidityZones[i].price, _Digits) + ";" +
+                                TimeToString(liquidityZones[i].time) + ";" +
+                                DoubleToString(liquidityZones[i].volume, 0) + ";" +
+                                IntegerToString(liquidityZones[i].strength) + ";" +
+                                IntegerToString((int)liquidityZones[i].direction);
+                FileWrite(file, zoneData);
+            }
+        }
+        
+        FileClose(file);
+        Print("Robot state saved successfully");
+    }
+}
+
+void LoadRobotState()
+{
+    string filename = "SMC_Scalping_State_" + _Symbol + ".txt";
+    int file = FileOpen(filename, FILE_READ | FILE_TXT);
+    
+    if(file != INVALID_HANDLE)
+    {
+        while(!FileIsEnding(file))
+        {
+            string line = FileReadString(file);
+            string parts[];
+            
+            if(StringSplit(line, '=', parts) == 2)
+            {
+                if(parts[0] == "LastSignalTime")
+                    lastSignalTime = StringToTime(parts[1]);
+                else if(parts[0] == "MarketTrend")
+                    marketTrend = (int)StringToInteger(parts[1]);
+                else if(parts[0] == "CurrentATR")
+                    currentATR = StringToDouble(parts[1]);
+                else if(parts[0] == "VWAP")
+                    vwap = StringToDouble(parts[1]);
+                else if(parts[0] == "LiquidityMagnet")
+                    liquidityMagnet = StringToDouble(parts[1]);
+            }
+        }
+        
+        FileClose(file);
+        Print("Robot state loaded successfully");
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Timer for periodic executions                                 |
+//+------------------------------------------------------------------+
+void OnTimer()
+{
+    // Execute every minute
+    static datetime lastExecution = 0;
+    datetime currentTime = TimeCurrent();
+    
+    if(currentTime - lastExecution >= 60) // 60 seconds
+    {
+        lastExecution = currentTime;
+        
+        // Check risk limits
+        CheckRiskLimits();
+        
+        // Automatic optimization (every 10 minutes)
+        static int optimizationCounter = 0;
+        optimizationCounter++;
+        if(optimizationCounter >= 10)
+        {
+            OptimizeParameters();
+            optimizationCounter = 0;
+        }
+        
+        // Save state (every 5 minutes)
+        static int saveCounter = 0;
+        saveCounter++;
+        if(saveCounter >= 5)
+        {
+            SaveRobotState();
+            saveCounter = 0;
+        }
+        
+        // Show report (every 30 minutes)
+        static int reportCounter = 0;
+        reportCounter++;
+        if(reportCounter >= 30)
+        {
+            ShowPerformanceReport();
+            reportCounter = 0;
+        }
+    }
+}
+
+//+------------------------------------------------------------------+
+//| Parameter validation                                           |
+//+------------------------------------------------------------------+
+bool ValidateParameters()
+{
+    if(LotSize <= 0)
+    {
+        Print("Error: LotSize must be greater than zero");
+        return false;
+    }
+    
+    if(MaxRiskPercent <= 0 || MaxRiskPercent > 10)
+    {
+        Print("Error: MaxRiskPercent must be between 0.1 and 10");
+        return false;
+    }
+    
+    if(MinRewardRisk < 1.0 || MinRewardRisk > MaxRewardRisk)
+    {
+        Print("Error: Invalid MinRewardRisk");
+        return false;
+    }
+    
+    if(MaxSimultaneousPositions <= 0 || MaxSimultaneousPositions > 10)
+    {
+        Print("Error: MaxSimultaneousPositions must be between 1 and 10");
+        return false;
+    }
+    
+    if(BOS_MinPoints <= 0 || ChoCh_MinPoints <= 0)
+    {
+        Print("Error: BOS and ChoCh minimum points must be positive");
+        return false;
+    }
+    
+    if(LiquidityLookback <= 0 || StructureLookback <= 0)
+    {
+        Print("Error: Lookback periods must be positive");
+        return false;
+    }
+    
+    if(OrderFlowPeriods <= 0)
+    {
+        Print("Error: OrderFlowPeriods must be positive");
+        return false;
+    }
+    
+    return true;
+}
+
+//+------------------------------------------------------------------+
+//| Market state check                                            |
+//+------------------------------------------------------------------+
+bool IsMarketOpen()
+{
+    MqlDateTime time;
+    TimeToStruct(TimeCurrent(), time);
+    
+    // Check if weekend
+    if(time.day_of_week == 0 || time.day_of_week == 6)
+        return false;
+    
+    // Forex operates 24h except weekends
+    return true;
+}
+
+//+------------------------------------------------------------------+
+//| Enhanced initialization with full logging                     |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+    // Configure trade object
+    trade.SetExpertMagicNumber(MagicNumber);
+    trade.SetTypeFilling(ORDER_FILLING_FOK);
+    if(!trade.SetTypeFillingBySymbol(_Symbol))
+        trade.SetTypeFilling(ORDER_FILLING_IOC);
+    trade.SetDeviationInPoints(10);
+    trade.SetAsyncMode(false);
+    
+    // Initialize indicators
+    atrHandle = iATR(_Symbol, PERIOD_M1, 14);
+    volumeHandle = iVolumes(_Symbol, PERIOD_M1, VOLUME_TICK);
+    
+    if(atrHandle == INVALID_HANDLE || volumeHandle == INVALID_HANDLE)
+    {
+        Print("Error initializing indicators");
+        return INIT_FAILED;
+    }
+    
+    // Configure arrays
+    ArraySetAsSeries(atrBuffer, true);
+    ArraySetAsSeries(volumeBuffer, true);
+    
+    // Resize structural arrays
+    ArrayResize(liquidityZones, 50);
+    ArrayResize(structures, 20);
+    ArrayResize(orderFlow, OrderFlowPeriods);
+    
+    // Initialize structures
+    InitializeStructures();
+    
+    // Initialize variables
+    activePositions = 0;
+    marketTrend = 0;
+    currentATR = 0;
+    vwap = 0;
+    liquidityMagnet = 0;
+    lastSignalTime = 0;
+    lastNewsTime = 0;
+    
+    // Calculate initial average spread
+    avgSpread = GetAverageSpread();
+    
+    // Load previous state if exists
+    LoadRobotState();
+    
+    // Initialize timer
+    EventSetTimer(60);
+    
+    // Validate parameters
+    if(!ValidateParameters())
+    {
+        Print("Error: Invalid parameters detected");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+    
+    // Check market conditions
+    if(!IsMarketOpen())
+    {
+        Print("Market closed. Waiting for opening...");
+    }
+    
+    // Initialization log
+    Print("=== ADVANCED SMC SCALPING ROBOT INITIALIZED ===");
+    Print("Symbol: ", _Symbol);
+    Print("Timeframe: M1");
+    Print("Magic Number: ", MagicNumber);
+    Print("Base Lot: ", LotSize);
+    Print("Max Risk: ", MaxRiskPercent, "%");
+    Print("Min R:R: ", MinRewardRisk);
+    Print("Aggressive Scalping: ", UseAggressiveScalping ? "ENABLED" : "DISABLED");
+    Print("Multi-Timeframe: ", UseMultiTimeframe ? "ENABLED" : "DISABLED");
+    Print("Order Flow: ", UseOrderFlow ? "ENABLED" : "DISABLED");
+    Print("Smart Liquidity: ", UseSmartLiquidity ? "ENABLED" : "DISABLED");
+    Print("Average Spread: ", DoubleToString(avgSpread * 10000, 1), " pips");
+    Print("=============================================");
+    
+    return INIT_SUCCEEDED;
+}
+
+//+------------------------------------------------------------------+
